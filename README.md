@@ -226,11 +226,29 @@ reported 14:03:38.
 ## Tests
 
 ```bash
-go test ./...
+go test ./...            # 47 tests against a mock, no network, no key
 go test -race ./...
 ```
 
-47 tests and 7 compiled examples against a mock HTTP server. No network and no API key needed.
+No network and no API key needed for the above.
+
+There is also a live suite that talks to production, skipped unless a key is present:
+
+```bash
+BTM_API_KEY=btm_sk_live_... go test -v -run TestLiveAPI ./...
+```
+
+CI runs it on every push to `main`. It costs about a dozen requests and four inboxes of
+quota per run, and it fails loudly rather than skipping if the key is missing, because a
+"live" job that silently skips is the same failure as a test that passes because no email
+arrived.
+
+**What the live suite cannot cover,** stated here rather than left to be discovered: nothing
+in it receives an email. A CI runner cannot send SMTP to the inbox, so OTP extraction, link
+extraction and the already-arrived branch of `WaitForMessage` are not exercised against real
+mail there. Those response shapes were captured from the live API by hand and are asserted
+as verbatim fixtures in the mocked suite. Real end-to-end delivery is tested from the mail
+server itself.
 
 Every response shape in this SDK was taken from calling the live API, not from reading the
 docs. That is not pedantry: the `Attachment` fields were guessed first, and the guess had

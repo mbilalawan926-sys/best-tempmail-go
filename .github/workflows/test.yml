@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  mocked:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -34,3 +34,34 @@ jobs:
 
       - name: test
         run: go test -race ./...
+
+  live:
+    name: live API
+    runs-on: ubuntu-latest
+    # A pull request from a fork cannot read repository secrets, so this job
+    # would skip and report success, which is the worst of both worlds. Run it
+    # on pushes to main and on demand only.
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      # Without this, a missing secret makes the test skip and the job go
+      # green, which is the same failure mode as a test that passes because no
+      # email ever arrived. Fail loudly instead.
+      - name: the secret must be present
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: |
+          if [ -z "$BTM_API_KEY" ]; then
+            echo "::error::BEST_TEMPMAIL_KEY is not set on this repository, so the live test would silently skip. Add it under Settings, Secrets and variables, Actions."
+            exit 1
+          fi
+
+      - name: test against the real API
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: go test -v -run TestLiveAPI ./...
