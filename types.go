@@ -93,14 +93,31 @@ type Message struct {
 	Attachments []Attachment `json:"attachments"`
 }
 
-// Attachment is an attachment's metadata. Fetch the bytes with
-// Client.Attachment, using the index of this entry in Message.Attachments.
+// Attachment is an attachment's metadata, as it appears in
+// Message.Attachments.
 //
-// Attachment metadata is visible on every plan; downloading the bytes needs Pro.
+// Metadata is visible on every plan. Downloading the bytes needs Pro, and
+// Downloadable says whether the current key may, so a caller can check rather
+// than discovering the limit from a 402.
 type Attachment struct {
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
-	Size        int64  `json:"size"`
+	// Index is what Client.Attachment takes. Prefer it over the position in
+	// the slice: the two agree today, but this number is the server's.
+	Index int `json:"index"`
+
+	Filename string `json:"filename"`
+
+	// MIME is the content type, such as "application/pdf".
+	MIME string `json:"mime"`
+
+	// Size is the attachment's size in bytes.
+	Size int64 `json:"size"`
+
+	// Downloadable reports whether the current plan may fetch the bytes.
+	Downloadable bool `json:"downloadable"`
+
+	// RequiresPlan names the plan needed when Downloadable is false, such as
+	// "pro".
+	RequiresPlan string `json:"requires_plan"`
 }
 
 // MessageList is a page of messages plus everything needed to interpret it.

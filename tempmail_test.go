@@ -533,6 +533,94 @@ func TestAttachmentReadsFilenameFromTheHeader(t *testing.T) {
 	}
 }
 
+func TestAttachmentMetadataMatchesTheLiveAPI(t *testing.T) {
+	// This fixture is copied verbatim from a real message delivered to a real
+	// inbox on 18 November 2026, because the field names were guessed wrong
+	// the first time: content_type instead of mime, with index, downloadable
+	// and requires_plan missed altogether. Guessing a response shape is how
+	// an SDK ends up handing people blank fields.
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, `{
+			"success": true,
+			"message": {
+				"id": "fdf1ed83d063fb5e",
+				"from": "\"Billing\" <billing@example.com>",
+				"to": "wexugo9519@alagen.site",
+				"subject": "Your invoice is attached",
+				"date": "2026-11-18T12:27:32.000Z",
+				"text": "Your invoice is attached.\n\nVerification code: 558219\n",
+				"attachments": [
+					{"index":0,"filename":"invoice.pdf","mime":"application/pdf","size":69,"downloadable":false,"requires_plan":"pro"},
+					{"index":1,"filename":"items.csv","mime":"text/csv","size":22,"downloadable":false,"requires_plan":"pro"}
+				]
+			}
+		}`)
+	})
+
+	msg, err := client.Message(ctxt(t), "wexugo9519@alagen.site", "fdf1ed83d063fb5e")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(msg.Attachments) != 2 {
+		t.Fatalf("got %d attachments", len(msg.Attachments))
+	}
+
+	pdf := msg.Attachments[0]
+	if pdf.Index != 0 || pdf.Filename != "invoice.pdf" || pdf.MIME != "application/pdf" || pdf.Size != 69 {
+		t.Errorf("pdf = %+v", pdf)
+	}
+	if pdf.Downloadable {
+		t.Error("downloadable should be false on a non-Pro plan")
+	}
+	if pdf.RequiresPlan != "pro" {
+		t.Errorf("requires_plan = %q", pdf.RequiresPlan)
+	}
+	if csv := msg.Attachments[1]; csv.Index != 1 || csv.MIME != "text/csv" {
+		t.Errorf("csv = %+v", csv)
+	}
+}
+
+func TestDownloadAttachmentRefusesWithoutARequestWhenThePlanForbidsIt(t *testing.T) {
+	client, rec := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("should not have made a request for an attachment the plan cannot fetch")
+	})
+
+	att := Attachment{Index: 0, Filename: "invoice.pdf", Downloadable: false, RequiresPlan: "pro"}
+	_, err := client.DownloadAttachment(ctxt(t), "a@b.site", "m1", att)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	// The error has to name both the file and the plan, or it tells the reader
+	// less than the bare 402 it was meant to improve on.
+	if !strings.Contains(err.Error(), "invoice.pdf") || !strings.Contains(err.Error(), "pro") {
+		t.Errorf("unhelpful error: %v", err)
+	}
+	if len(rec.paths()) != 0 {
+		t.Errorf("made requests: %v", rec.paths())
+	}
+}
+
+func TestDownloadAttachmentUsesTheServersIndexNotTheSlicePosition(t *testing.T) {
+	client, rec := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/csv")
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, "name,amount\n")
+	})
+
+	// Index 3 while sitting first in the slice. They agree in practice, but
+	// the server owns this number.
+	att := Attachment{Index: 3, Filename: "items.csv", MIME: "text/csv", Downloadable: true}
+	file, err := client.DownloadAttachment(ctxt(t), "a@b.site", "m1", att)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer file.Close()
+
+	if !rec.called("/attachments/3") {
+		t.Errorf("wrong index used: %v", rec.paths())
+	}
+}
+
 func TestAttachmentRejectsNegativeIndexWithoutCallingTheAPI(t *testing.T) {
 	client, rec := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("must not call the API for a negative index")

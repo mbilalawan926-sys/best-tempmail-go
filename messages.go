@@ -148,10 +148,13 @@ type AttachmentFile struct {
 	ContentType string
 }
 
-// Attachment downloads an attachment's bytes.
+// Attachment downloads an attachment's bytes by index.
 //
-// Attachments are addressed by their index in Message.Attachments, not by an
-// id. Requires a Pro plan; metadata is visible on every plan.
+// Prefer DownloadAttachment when you already have the metadata, since it checks
+// the plan first and gives a clearer error than a bare 402.
+//
+// Attachments are addressed by index rather than by an id. Requires a Pro plan;
+// metadata is visible on every plan.
 //
 // Files above 4 MB return 413, though in practice nothing reaches that: the mail
 // server accepts messages up to 5 MB and base64 inflates binary data by roughly
@@ -176,4 +179,28 @@ func (c *Client) Attachment(ctx context.Context, address, id string, index int) 
 		}
 	}
 	return file, nil
+}
+
+// DownloadAttachment downloads the bytes for an attachment you already have the
+// metadata for, taking its Index and checking its plan first.
+//
+//	msg, err := client.Message(ctx, address, id)
+//	for _, att := range msg.Attachments {
+//	    file, err := client.DownloadAttachment(ctx, address, msg.ID, att)
+//	    ...
+//	}
+//
+// When the attachment is not downloadable on the current plan this fails before
+// making a request, naming the plan required. A 402 from the server says the
+// same thing, but only after a round trip and without saying which attachment it
+// was about.
+func (c *Client) DownloadAttachment(ctx context.Context, address, messageID string, att Attachment) (*AttachmentFile, error) {
+	if !att.Downloadable {
+		plan := att.RequiresPlan
+		if plan == "" {
+			plan = "a higher"
+		}
+		return nil, fmt.Errorf("best-tempmail: %q is not downloadable on this plan (needs %s)", att.Filename, plan)
+	}
+	return c.Attachment(ctx, address, messageID, att.Index)
 }

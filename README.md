@@ -97,7 +97,8 @@ client.Domains(ctx)
 // messages
 client.Messages(ctx, address, &tempmail.ListOptions{ /* see below */ })
 client.Message(ctx, address, id)
-client.Attachment(ctx, address, id, 0)                                   // Pro
+client.DownloadAttachment(ctx, address, id, att)                         // Pro, checks the plan first
+client.Attachment(ctx, address, id, 0)                                   // Pro, by raw index
 
 // extraction, paid plans
 client.OTP(ctx, address, id)
@@ -114,6 +115,28 @@ client.Webhook(ctx)
 client.DeleteWebhook(ctx)
 tempmail.ParseWebhook(secret, header, rawBody)
 ```
+
+## Attachments
+
+Metadata comes back on every plan, so you can see what a message carries without paying for
+it. `Downloadable` says whether your plan may fetch the bytes and `RequiresPlan` names what
+it would take:
+
+```go
+msg, err := client.Message(ctx, address, id)
+for _, att := range msg.Attachments {
+    if !att.Downloadable {
+        log.Printf("%s (%s, %d bytes) needs the %s plan",
+            att.Filename, att.MIME, att.Size, att.RequiresPlan)
+        continue
+    }
+    file, err := client.DownloadAttachment(ctx, address, msg.ID, att)
+    // ...
+}
+```
+
+`DownloadAttachment` fails before making a request when the plan forbids it, which is a
+better error than a 402 that does not say which attachment it was about.
 
 ## Searching a busy inbox
 
@@ -207,7 +230,12 @@ go test ./...
 go test -race ./...
 ```
 
-45 tests against a mock HTTP server, no network and no API key needed.
+47 tests and 7 compiled examples against a mock HTTP server. No network and no API key needed.
+
+Every response shape in this SDK was taken from calling the live API, not from reading the
+docs. That is not pedantry: the `Attachment` fields were guessed first, and the guess had
+`content_type` where the API returns `mime`, and missed `index`, `downloadable` and
+`requires_plan` completely.
 
 ## Licence
 
