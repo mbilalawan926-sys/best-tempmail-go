@@ -46,7 +46,7 @@ const DefaultBaseURL = "https://api.best-tempmail.com/v1"
 
 // Version is this client's version, sent as part of the User-Agent so that
 // server-side logs can tell SDK traffic apart from hand-rolled calls.
-const Version = "0.1.0"
+const Version = "1.1.0"
 
 // Client talks to the best-tempmail API. Create one with New and share it: it is
 // safe for concurrent use, and reusing it reuses the underlying HTTP

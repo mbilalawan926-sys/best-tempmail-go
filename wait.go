@@ -2,6 +2,7 @@ package tempmail
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -20,6 +21,12 @@ const (
 	// filteredPollInterval is the gap between polls when a filter is set and
 	// the long-poll endpoint therefore cannot be used.
 	filteredPollInterval = 2 * time.Second
+
+	// defaultBackoff is how long a wait pauses on a 429 that carries no
+	// Retry-After; maxBackoff is the longest Retry-After treated as "busy,
+	// try again in a moment". Anything longer is a real limit and is returned.
+	defaultBackoff = 5 * time.Second
+	maxBackoff     = 30 * time.Second
 )
 
 // WaitOptions configures the Wait helpers.
@@ -38,6 +45,17 @@ type WaitOptions struct {
 	From    string
 	Subject string
 	Query   string
+
+	// The same optional filters as on ListOptions.
+	To             string
+	Body           string
+	ExcludeFrom    string
+	ExcludeSubject string
+	AttachmentName string
+	AttachmentType string
+	HasAttachments *bool
+	HasCode        *bool
+	HasLink        *bool
 }
 
 func (o *WaitOptions) timeout() time.Duration {
@@ -53,6 +71,15 @@ func (o *WaitOptions) list() *ListOptions {
 		l.From = o.From
 		l.Subject = o.Subject
 		l.Query = o.Query
+		l.To = o.To
+		l.Body = o.Body
+		l.ExcludeFrom = o.ExcludeFrom
+		l.ExcludeSubject = o.ExcludeSubject
+		l.AttachmentName = o.AttachmentName
+		l.AttachmentType = o.AttachmentType
+		l.HasAttachments = o.HasAttachments
+		l.HasCode = o.HasCode
+		l.HasLink = o.HasLink
 	}
 	return l
 }
@@ -86,12 +113,35 @@ func (c *Client) WaitForMessage(ctx context.Context, address string, opts *WaitO
 	list := opts.list()
 	deadline := time.Now().Add(opts.timeout())
 
+	// busy reports whether err is a short 429 (too many waits open on one key,
+	// normal when tests run in parallel) and, if so, pauses for its
+	// Retry-After so the caller can go round again. Longer limits are real and
+	// are returned unchanged.
+	busy := func(err error) (bool, error) {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests {
+			return false, err
+		}
+		pause := apiErr.RetryAfter
+		if pause <= 0 {
+			pause = defaultBackoff
+		}
+		if pause > maxBackoff {
+			return false, err
+		}
+		if err := sleepCtx(ctx, minDuration(pause, time.Until(deadline))); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
 	// What is already there, before waiting for anything new.
 	existing, err := c.Messages(ctx, address, list)
 	if err != nil {
-		return nil, err
-	}
-	if len(existing.Messages) > 0 {
+		if again, err := busy(err); !again {
+			return nil, err
+		}
+	} else if len(existing.Messages) > 0 {
 		msg := existing.Messages[0]
 		return &msg, nil
 	}
@@ -105,7 +155,11 @@ func (c *Client) WaitForMessage(ctx context.Context, address string, opts *WaitO
 			}
 			res, err := c.Messages(ctx, address, list)
 			if err != nil {
-				return nil, err
+				if again, err := busy(err); again {
+					continue
+				} else {
+					return nil, err
+				}
 			}
 			if len(res.Messages) > 0 {
 				msg := res.Messages[0]
@@ -121,7 +175,11 @@ func (c *Client) WaitForMessage(ctx context.Context, address string, opts *WaitO
 		}
 		msg, err := c.waitOnce(ctx, address, secs)
 		if err != nil {
-			return nil, err
+			if again, err := busy(err); again {
+				continue
+			} else {
+				return nil, err
+			}
 		}
 		if msg != nil {
 			return msg, nil

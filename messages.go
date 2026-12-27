@@ -52,6 +52,25 @@ type ListOptions struct {
 	// HasAttachments filters on whether a message has attachments. Nil means
 	// do not filter, which is different from pointing at false.
 	HasAttachments *bool
+
+	// To matches the To address, e.g. "+signup" for plus-addressed mail.
+	To string
+	// Body matches the decoded body text.
+	Body string
+	// ExcludeFrom and ExcludeSubject drop messages whose sender or subject
+	// contains the text.
+	ExcludeFrom    string
+	ExcludeSubject string
+	// AttachmentName and AttachmentType match an attachment's file name, or
+	// its extension or MIME type ("pdf").
+	AttachmentName string
+	AttachmentType string
+	// HasCode and HasLink filter on whether a verification code or a
+	// call-to-action link was found. Nil means do not filter.
+	HasCode *bool
+	HasLink *bool
+	// Order is "newest" (the default) or "oldest".
+	Order string
 }
 
 func (o *ListOptions) values() (url.Values, error) {
@@ -89,6 +108,27 @@ func (o *ListOptions) values() (url.Values, error) {
 	if o.HasAttachments != nil {
 		v.Set("has_attachments", strconv.FormatBool(*o.HasAttachments))
 	}
+	for _, f := range [][2]string{
+		{"to", o.To}, {"body", o.Body}, {"exclude_from", o.ExcludeFrom},
+		{"exclude_subject", o.ExcludeSubject}, {"attachment_name", o.AttachmentName},
+		{"attachment_type", o.AttachmentType},
+	} {
+		if f[1] != "" {
+			v.Set(f[0], f[1])
+		}
+	}
+	if o.HasCode != nil {
+		v.Set("has_code", strconv.FormatBool(*o.HasCode))
+	}
+	if o.HasLink != nil {
+		v.Set("has_link", strconv.FormatBool(*o.HasLink))
+	}
+	if o.Order != "" {
+		if o.Order != "newest" && o.Order != "oldest" {
+			return nil, fmt.Errorf("best-tempmail: Order must be \"newest\" or \"oldest\", got %q", o.Order)
+		}
+		v.Set("order", o.Order)
+	}
 	return v, nil
 }
 
@@ -100,7 +140,9 @@ func (o *ListOptions) filtering() bool {
 		return false
 	}
 	return o.From != "" || o.Subject != "" || o.Query != "" ||
-		!o.Since.IsZero() || !o.Until.IsZero() || o.HasAttachments != nil
+		!o.Since.IsZero() || !o.Until.IsZero() || o.HasAttachments != nil ||
+		o.To != "" || o.Body != "" || o.ExcludeFrom != "" || o.ExcludeSubject != "" ||
+		o.AttachmentName != "" || o.AttachmentType != "" || o.HasCode != nil || o.HasLink != nil
 }
 
 // Messages lists the messages in an inbox as summaries, without bodies. Pass nil

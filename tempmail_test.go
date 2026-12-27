@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -1228,4 +1229,91 @@ func TestTheWholeFlowAsATestWouldUseIt(t *testing.T) {
 	}
 
 	fmt.Fprintf(io.Discard, "%s %s", code, url)
+}
+
+/* ===========================================================================
+ *  1.1.0: a short 429 inside a wait pauses; the newer filters
+ * ========================================================================= */
+
+func TestWaitForMessagePausesOnAShort429AndKeepsWaiting(t *testing.T) {
+	var waits int
+	var mu sync.Mutex
+	client, rec := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/wait") {
+			writeJSON(w, 200, `{"success":true,"messages":[]}`)
+			return
+		}
+		mu.Lock()
+		waits++
+		n := waits
+		mu.Unlock()
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, 429, `{"error":"Too many concurrent wait requests."}`)
+			return
+		}
+		writeJSON(w, 200, `{"success":true,"message":{"id":"arrived","subject":"Verify"}}`)
+	})
+	start := time.Now()
+	msg, err := client.WaitForMessage(ctxt(t), "a@b.site", &WaitOptions{Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if msg.ID != "arrived" {
+		t.Errorf("id = %q", msg.ID)
+	}
+	if time.Since(start) < 900*time.Millisecond {
+		t.Errorf("did not pause for Retry-After")
+	}
+	if rec.count("/wait") != 2 {
+		t.Errorf("expected 2 long polls, got %d", rec.count("/wait"))
+	}
+}
+
+func TestWaitForMessageReturnsALong429AtOnce(t *testing.T) {
+	client, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/wait") {
+			writeJSON(w, 200, `{"success":true,"messages":[]}`)
+			return
+		}
+		w.Header().Set("Retry-After", "3600")
+		writeJSON(w, 429, `{"error":"Daily limit reached."}`)
+	})
+	start := time.Now()
+	_, err := client.WaitForMessage(ctxt(t), "a@b.site", &WaitOptions{Timeout: 10 * time.Second})
+	if !IsRateLimited(err) {
+		t.Fatalf("expected a rate-limit error, got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("should not have waited")
+	}
+}
+
+func TestTheNewerFiltersReachTheQueryAndPollTheListing(t *testing.T) {
+	client, rec := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/wait") {
+			t.Errorf("a filtered wait must not long-poll")
+		}
+		writeJSON(w, 200, `{"success":true,"messages":[{"id":"m1"}]}`)
+	})
+	yes, no := true, false
+	_, err := client.WaitForMessage(ctxt(t), "a@b.site", &WaitOptions{
+		Timeout: 5 * time.Second, To: "+signup", Body: "click", ExcludeFrom: "news",
+		AttachmentType: "pdf", HasCode: &yes, HasLink: &no,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	first := strings.SplitN(rec.paths()[0], " ", 2)[1]
+	parsed, _ := url.Parse(first)
+	q := parsed.Query()
+	for k, want := range map[string]string{"to": "+signup", "body": "click", "exclude_from": "news",
+		"attachment_type": "pdf", "has_code": "true", "has_link": "false", "limit": "1"} {
+		if got := q.Get(k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	if _, err := client.Messages(ctxt(t), "a@b.site", &ListOptions{Order: "sideways"}); err == nil {
+		t.Errorf("a bad Order should be refused before any request")
+	}
 }
